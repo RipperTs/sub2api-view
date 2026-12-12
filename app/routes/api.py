@@ -165,16 +165,18 @@ def filter_and_paginate_accounts(
 
 
 async def enrich_accounts_with_usage(payload: dict[str, Any]) -> None:
-    accounts = get_accounts_data(payload)["items"]
+    accounts = [
+        account
+        for account in get_accounts_data(payload)["items"]
+        if not (account.get("platform") == "anthropic" and account.get("type") == "apikey")
+    ]
     if not accounts:
         return
 
-    account_ids = [account.get("id") for account in accounts]
-
     async with Sub2ApiClient() as client:
         results = await asyncio.gather(*(
-            client.get_account_usage(account_id)
-            for account_id in account_ids
+            client.get_account_usage(account["id"])
+            for account in accounts
         ))
 
     for account, result in zip(accounts, results):

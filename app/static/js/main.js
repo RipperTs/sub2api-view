@@ -112,23 +112,6 @@ function formatBool(value) {
   return "-";
 }
 
-function formatGroups(account) {
-  const groups = getValue(account, ["groups"], []);
-  if (Array.isArray(groups) && groups.length) {
-    return groups
-      .map((group) => group.name || group.group_name || group.id)
-      .filter(Boolean)
-      .join("、");
-  }
-
-  const groupIds = getValue(account, ["group_ids"], []);
-  if (Array.isArray(groupIds) && groupIds.length) {
-    return groupIds.join("、");
-  }
-
-  return "-";
-}
-
 function getQueryParams() {
   const params = new URLSearchParams({
     page: String(state.page),
@@ -220,33 +203,19 @@ function renderAccounts(accounts) {
       const type = getValue(account, ["type", "account_type"]);
       const status = getValue(account, ["status"]);
       const schedulable = getValue(account, ["schedulable"], null);
-      const groups = formatGroups(account);
       const priority = getValue(account, ["priority"]);
       const concurrency = getValue(account, ["concurrency", "max_concurrency"], 0);
       const currentConcurrency = getValue(account, ["current_concurrency"], 0);
       const rateMultiplier = getValue(account, ["rate_multiplier"]);
       const lastError = getValue(account, ["last_error", "error_message"], "");
       const lastUsedAt = formatDate(getValue(account, ["last_used_at"], ""));
-      const expiresAt = formatDate(getValue(account, ["expires_at"], ""));
+      const expiresAt = account.expires_at;
       const autoPause = formatBool(getValue(account, ["auto_pause_on_expired"], null));
       const rateLimitedAt = formatDate(getValue(account, ["rate_limited_at"], ""));
       const rateLimitResetAt = formatDate(getValue(account, ["rate_limit_reset_at"], ""));
       const tempReason = getValue(account, ["temp_unschedulable_reason"], "");
       const showTempReason = status !== "active" && tempReason;
       const sessionStatus = getValue(account, ["session_window_status"]);
-      const codex5hPercent = formatPercent(getValue(account, ["extra.codex_5h_used_percent"], ""));
-      const codex5hValue = normalizePercent(getValue(account, ["extra.codex_5h_used_percent"], ""));
-      const codex5hReset = formatDuration(getValue(account, ["extra.codex_5h_reset_after_seconds"], ""));
-      const codex7dPercent = formatPercent(getValue(account, ["extra.codex_7d_used_percent"], ""));
-      const codex7dValue = normalizePercent(getValue(account, ["extra.codex_7d_used_percent"], ""));
-      const codex7dReset = formatDuration(getValue(account, ["extra.codex_7d_reset_after_seconds"], ""));
-      const resetCreditSnapshot = getValue(
-        account,
-        ["extra.codex_reset_credit_snapshot"],
-        null,
-      );
-      const fiveHourStats = getValue(account, ["usage.five_hour.window_stats"], {});
-      const sevenDayStats = getValue(account, ["usage.seven_day.window_stats"], {});
       const updatedAt = formatDate(getValue(account, ["updated_at", "update_time"], ""));
       const createdAt = formatDate(getValue(account, ["created_at"], ""));
 
@@ -264,33 +233,16 @@ function renderAccounts(accounts) {
               </div>
             </div>
 
-            <div class="usage-list">
-              ${renderUsageRow(
-                "5h",
-                codex5hValue,
-                codex5hPercent,
-                codex5hReset,
-                fiveHourStats,
-              )}
-              ${renderUsageRow(
-                "7d",
-                codex7dValue,
-                codex7dPercent,
-                codex7dReset,
-                sevenDayStats,
-              )}
-              ${renderResetCredits(resetCreditSnapshot)}
-            </div>
+            ${renderAccountUsage(account)}
 
             <div class="account-key-info">
-              ${renderKeyInfo("过期时间", expiresAt)}
+              ${expiresAt ? renderKeyInfo("过期时间", formatDate(expiresAt)) : ""}
               ${renderKeyInfo("更新时间", updatedAt)}
               ${renderKeyInfo("最后使用", lastUsedAt)}
             </div>
           </div>
 
           <div class="account-meta">
-            ${renderMetaItem("分组", groups)}
             ${renderMetaItem("并发", `${currentConcurrency} / ${concurrency}`)}
             ${renderMetaItem("优先级", priority)}
             ${renderMetaItem("倍率", rateMultiplier)}
@@ -313,20 +265,84 @@ function renderAccounts(accounts) {
     .join("");
 }
 
-function renderUsageRow(label, percent, percentText, resetText, stats) {
+function renderAccountUsage(account) {
+  const isClaude = account.platform === "anthropic";
+  if (isClaude && account.type === "apikey") {
+    return renderApiKeyQuota(account);
+  }
+
+  const rows = [];
+  for (const [label, key] of [["5h", "five_hour"], ["7d", "seven_day"]]) {
+    const usageWindow = account.usage?.[key];
+    if (isClaude && !usageWindow) {
+      continue;
+    }
+    const percent = isClaude
+      ? usageWindow.utilization
+      : account.extra?.[`codex_${label}_used_percent`];
+    const seconds = isClaude
+      ? usageWindow.remaining_seconds
+      : account.extra?.[`codex_${label}_reset_after_seconds`];
+    const stats = usageWindow?.window_stats ?? {};
+    const progress = `${formatPercent(percent)} · ${formatDuration(seconds)}`;
+    rows.push(renderUsageRow(label, percent, progress, [
+      formatCompactNumber(stats.requests, " req"),
+      formatCompactNumber(stats.tokens),
+      formatMoney(stats.standard_cost),
+    ]));
+  }
+
+  if (!rows.length) {
+    return "";
+  }
+  const credits = isClaude ? "" : renderResetCredits(account.extra?.codex_reset_credit_snapshot);
+  return `<div class="usage-list">${rows.join("")}${credits}</div>`;
+}
+
+function renderApiKeyQuota(account) {
+  const rows = [];
+  const quotas = [
+    ["日额度", "quota_daily", 1],
+    ["周额度", "quota_weekly", 7],
+    ["总额度", "quota", 0],
+  ];
+  for (const [label, key, days] of quotas) {
+    const limit = account[`${key}_limit`];
+    if (!(limit > 0)) {
+      continue;
+    }
+
+    const used = account[`${key}_used`];
+    const percent = (used / limit) * 100;
+    const details = [`${formatMoney(used)} / ${formatMoney(limit)}`];
+    if (days) {
+      let resetAt;
+      if (account[`${key}_reset_mode`] === "fixed") {
+        resetAt = account[`${key}_reset_at`];
+      } else if (account.extra?.[`${key}_start`]) {
+        resetAt = Date.parse(account.extra[`${key}_start`]) / 1000 + days * 86400;
+      }
+      if (resetAt) {
+        details.push(`${formatDate(resetAt)} 重置`);
+      }
+    }
+    rows.push(renderUsageRow(label, percent, `${percent.toFixed(2)}%`, details));
+  }
+  return rows.length ? `<div class="usage-list">${rows.join("")}</div>` : "";
+}
+
+function renderUsageRow(label, percent, progress, details) {
   return `
     <div class="usage-row">
       <div class="usage-window">${escapeHtml(label)}</div>
       <div class="usage-progress">
         <div class="progress-track">
-          <div class="progress-fill" style="width: ${percent}%"></div>
+          <div class="progress-fill" style="width: ${normalizePercent(percent)}%"></div>
         </div>
-        <span>${escapeHtml(percentText)} · ${escapeHtml(resetText)}</span>
+        <span>${escapeHtml(progress)}</span>
       </div>
       <div class="usage-stats">
-        <span>${escapeHtml(formatCompactNumber(stats.requests, " req"))}</span>
-        <span>${escapeHtml(formatCompactNumber(stats.tokens))}</span>
-        <span>${escapeHtml(formatMoney(stats.standard_cost))}</span>
+        ${details.map((detail) => `<span>${escapeHtml(detail)}</span>`).join("")}
       </div>
     </div>
   `;

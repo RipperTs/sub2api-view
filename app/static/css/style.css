@@ -318,6 +318,7 @@ select {
 
 .account-key-info {
   display: grid;
+  grid-column: -2 / -1;
   gap: 10px;
   justify-content: end;
   color: #98a2b3;
